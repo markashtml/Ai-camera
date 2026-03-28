@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI GESTURE & FLASHLIGHT | MARXON</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { background: #000; color: #fff; font-family: 'Courier New', monospace; display: flex; flex-direction: column; align-items: center; height: 100vh; margin: 0; padding: 10px; overflow: hidden;}
+        h1 { font-size: 20px; color: #00ff00; text-shadow: 0 0 10px #00ff00; margin: 5px;}
+        
+        #terminal-box { width: 95%; height: 130px; background: #111; border: 1px solid #333; overflow-y: scroll; padding: 8px; font-size: 13px; color: #aaa; margin-bottom: 5px; }
+        .cmd-in { color: #00ffff; }
+        .ai-out { color: #fff; }
+        .sys-err { color: #ff0000; font-weight: bold;}
+        .sys-info { color: #00ff00;}
+        
+        #input-area { width: 95%; display: flex; margin-bottom: 10px; }
+        #user-input { flex-grow: 1; padding: 8px; background: #222; border: 1px solid #333; color: #fff; border-radius: 5px; font-size: 14px;}
+        #send-btn { padding: 8px 12px; background: #333; border: none; color: #fff; cursor: pointer; border-radius: 5px; margin-left: 5px; font-size: 14px;}
+        #send-btn:hover { background: #444; }
+
+        #action-btn { display: none; margin-top: 15px; padding: 12px 25px; background: #00ff00; color: #000; font-weight: bold; border: none; cursor: pointer; border-radius: 5px; box-shadow: 0 0 15px #00ff00; font-size: 14px;}
+        #action-btn:hover { box-shadow: 0 0 25px #00ff00; }
+
+        #canvas-container { display: none; position: relative; width: 100%; max-width: 380px; margin-top: 15px; }
+        #webcam { width: 100%; height: auto; display: none; }
+        #output_canvas { width: 100%; height: auto; border: 2px solid #00ff00; border-radius: 10px; box-shadow: 0 0 10px rgba(0,255,0,0.5);}
+        #status-gesture { position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,0.7); color: #00ff00; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 16px; text-shadow: 0 0 5px #00ff00;}
+        #flashlight-status { position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,0.7); color: #ff0000; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 16px;}
+    </style>
+</head>
+<body>
+
+    <h1>[SYSTEM CONTROL HUB v2.0]</h1>
+    
+    <div id="terminal-box">
+        <p class="ai-out">[AI] Selamat datang, Marxon. Gw denger lu butuh senter sama gesture baru? Gas pol!</p>
+        <p class="sys-info">[SYSTEM] Pake "/flashon" atau "/flashoff" buat senter.</p>
+        <p class="sys-info">[SYSTEM] Pake "/start" buat aktifin gesture.</p>
+    </div>
+    
+    <div id="input-area">
+        <input type="text" id="user-input" placeholder="Ketik perintah...">
+        <button id="send-btn" onclick="processCommand()">Kirim</button>
+    </div>
+
+    <button id="action-btn" onclick="startCameraAndAI()">AKTIFKAN KAMERA AI 📸</button>
+
+    <div id="canvas-container">
+        <video id="webcam" playsinline></video>
+        <canvas id="output_canvas"></canvas>
+        <div id="status-gesture">STANDBY...</div>
+        <div id="flashlight-status">🔦 MATI</div>
+    </div>
+
+<script>
+    const terminalBox = document.getElementById('terminal-box');
+    const userInput = document.getElementById('user-input');
+    const actionBtn = document.getElementById('action-btn');
+    const canvasContainer = document.getElementById('canvas-container');
+    const videoElement = document.getElementById('webcam');
+    const canvasElement = document.getElementById('output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    const statusGesture = document.getElementById('status-gesture');
+    const flashlightStatus = document.getElementById('flashlight-status');
+
+    let aiActive = false;
+    let cameraStarted = false;
+    let handTrackingStarted = false;
+    let flashCapable = false;
+    let currentStream;
+
+    // === FUNCTION CHAT AI LIMITER ===
+    function logToTerminal(sender, text, type = "") {
+        const p = document.createElement('p');
+        if (type === "error") p.className = 'sys-err';
+        else if (type === "info") p.className = 'sys-info';
+        else p.className = sender === 'user' ? 'cmd-in' : 'ai-out';
+        p.innerText = sender === 'user' ? `[User] ${text}` : `[AI] ${text}`;
+        terminalBox.appendChild(p);
+        terminalBox.scrollTop = terminalBox.scrollHeight;
+    }
+
+    // === FUNCTION CONTROL SENTER (FLASHLIGHT) ===
+    async function toggleFlash(state) {
+        if (!flashCapable || !currentStream) {
+            logToTerminal('ai', 'Sori Marxon, fitur senter butuh akses HTTPS atau browser lu gak support.', 'error');
+            return;
+        }
+
+        const track = currentStream.getVideoTracks()[0];
+        try {
+            await track.applyConstraints({
+                advanced: [{torch: state}] // Torch: true (nyala), false (mati)
+            });
+            logToTerminal('ai', `[SYSTEM] Senter HP berhasil di${state ? 'nyalakan' : 'matikan'}.`, 'info');
+            flashlightStatus.innerText = state ? "🔦 NYALA" : "🔦 MATI";
+            flashlightStatus.style.color = state ? "#00ff00" : "#ff0000";
+        } catch (e) {
+            logToTerminal('ai', `Gagal kontrol senter. HP/Browser lu ribet! (${e.message})`, 'error');
+        }
+    }
+
+    function processCommand() {
+        let cmd = userInput.value.trim();
+        if (!cmd) return;
+        
+        logToTerminal('user', cmd);
+        userInput.value = '';
+
+        if (cmd.toLowerCase() === '/start') {
+            logToTerminal('ai', 'Perintah diterima. AI siap. Pencet tombol hijau di bawah buat aktifin kamera.');
+            actionBtn.style.display = 'block';
+        } else if (cmd.toLowerCase() === '/flashon') {
+            if (cameraStarted) {
+                toggleFlash(true);
+            } else {
+                logToTerminal('ai', 'Senter gak bisa nyala sebelum kamera AI aktif. Pencet "/start" dulu!', 'error');
+            }
+        } else if (cmd.toLowerCase() === '/flashoff') {
+             if (cameraStarted) {
+                toggleFlash(false);
+            } else {
+                 logToTerminal('ai', 'Senter udah mati dari lahir. Kamera AI belum aktif!', 'error');
+            }
+        } else {
+            logToTerminal('ai', 'Sori Marxon, gw AI keras. Cuma ngerti "/start", "/flashon", "/flashoff"!');
+        }
+    }
+
+    // === FUNCTION START KAMERA & AI HAND TRACKING ===
+    function startCameraAndAI() {
+        if (cameraStarted) return;
+
+        actionBtn.style.display = 'none';
+        canvasContainer.style.display = 'block';
+        
+        logToTerminal('ai', 'Kamera aktif. AI mendeteksi tangan. Gunakan gesture lu sekarang!');
+
+        // Setup Hands Model
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.65, minTrackingConfidence: 0.65 });
+        hands.onResults(onResults);
+
+        // Setup Kamera dengan Senter Check
+        navigator.mediaDevices.getUserMedia({video: {facingMode: "environment"}}) // Gunakan kamera belakang buat senter
+            .then((stream) => {
+                currentStream = stream;
+                videoElement.srcObject = stream;
+                cameraStarted = true;
+                
+                // Check if flashlight (torch) constraint is supported
+                const track = stream.getVideoTracks()[0];
+                const capabilities = track.getCapabilities();
+                if (capabilities && capabilities.torch) {
+                    flashCapable = true;
+                    logToTerminal('ai', '[SYSTEM] Browser dukung kontrol senter. Marxon can Flash!', 'info');
+                } else {
+                     logToTerminal('ai', 'Sori, HP/Browser lu gak dukung senter via HTML (Torch).', 'error');
+                }
+
+                const camera = new Camera(videoElement, {
+                    onFrame: async () => {
+                        if (!handTrackingStarted) {
+                             canvasElement.width = videoElement.videoWidth;
+                             canvasElement.height = videoElement.videoHeight;
+                             handTrackingStarted = true;
+                        }
+                        await hands.send({image: videoElement});
+                    },
+                    width: videoElement.videoWidth, height: videoElement.videoHeight
+                });
+                camera.start();
+            })
+            .catch((e) => {
+                logToTerminal('ai', `Akses kamera gagal: ${e.message}`, 'error');
+                canvasContainer.style.display = 'none';
+                actionBtn.style.display = 'block';
+            });
+    }
+
+    // === FUNCTION AI HAND GESTURE DETECTION (LOGIC UTAMA) ===
+    function onResults(results) {
+        if (!handTrackingStarted) return;
+
+        canvasCtx.save();
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+        if (results.multiHandLandmarks) {
+            for (const landmarks of results.multiHandLandmarks) {
+                // Gambar Tali Hijau ala Marxon
+                drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#00ff00', lineWidth: 4});
+                drawLandmarks(canvasCtx, landmarks, {color: '#00ffff', lineWidth: 1});
+
+                // --- GESTURE DETECTION BARU MARXON! ---
+                const gesture = detectGesture(landmarks);
+                if (gesture === 'PEACE_SIGN') {
+                    statusGesture.innerText = "OPEN TIKTOK! ⚡";
+                    statusGesture.style.color = "#00ffff"; // Cyan
+                    openApp("tiktok");
+                } else if (gesture === 'FIST') {
+                    statusGesture.innerText = "OPEN YOUTUBE! ▶️";
+                    statusGesture.style.color = "#ff0000"; // Red
+                    openApp("youtube");
+                } else if (gesture === 'METAL_SIGN') { // Gesture Foto No.1
+                    statusGesture.innerText = "PLAY SITI NURHALIZA! 🎤🎶";
+                    statusGesture.style.color = "#ff00ff"; // Magenta (Warna Siti? 😂)
+                    playSitiNurhaliza();
+                } else {
+                    statusGesture.innerText = "STANDBY...";
+                    statusGesture.style.color = "#00ff00"; // Green
+                }
+            }
+        } else {
+            statusGesture.innerText = "TIDAK ADA TANGAN.";
+            statusGesture.style.color = "#fff";
+        }
+        canvasCtx.restore();
+    }
+
+    // === LOGIC GESTURE SAKTI UPDATE ===
+    function detectGesture(landmarks) {
+        // ID TITIK MEDIAPIPE: https://developers.google.com/mediapipe/solutions/vision/hand_landmarker
+        
+        // Peace Sign (FINGER_V)
+        const isPeace = (
+            landmarks[8].y < landmarks[6].y && 
+            landmarks[12].y < landmarks[10].y && 
+            landmarks[16].y > landmarks[14].y && 
+            landmarks[20].y > landmarks[18].y
+        );
+        if (isPeace) return 'PEACE_SIGN';
+
+        // Fist (Kepalan)
+        const allFingersFolded = (
+            landmarks[8].y > landmarks[6].y && 
+            landmarks[12].y > landmarks[10].y && 
+            landmarks[16].y > landmarks[14].y && 
+            landmarks[20].y > landmarks[18].y
+        );
+        if (allFingersFolded) return 'FIST';
+
+        // Metal / Love Sign (Gesture Foto No.1)
+        // Telunjuk (8) dan Kelingking (20) tegak. Tengah (12) dan Manis (16) tekuk.
+        const isMetal = (
+             landmarks[8].y < landmarks[6].y && // Telunjuk Tegak
+             landmarks[20].y < landmarks[18].y && // Kelingking Tegak
+             landmarks[12].y > landmarks[10].y && // Jari Tengah Tekuk
+             landmarks[16].y > landmarks[14].y    // Jari Manis Tekuk
+        );
+        if (isMetal) return 'METAL_SIGN';
+
+        return null;
+    }
+
+    // === FUNCTION CONTROL APLIKASI ===
+    let lastOpenedApp = "";
+    let lastPlayedArtist = "";
+    let commandDelay = 4000; // Jeda 4 detik biar gak ngespam
+
+    function openApp(app) {
+        if (lastOpenedApp === app) return;
+        
+        lastOpenedApp = app;
+        logToTerminal('ai', `[SYSTEM] Membuka ${app.toUpperCase()}...`);
+        
+        if (app === "tiktok") { window.location.href = "tiktok://"; } 
+        else if (app === "youtube") { window.location.href = "youtube://"; }
+        
+        setTimeout(() => { lastOpenedApp = ""; }, commandDelay); 
+    }
+
+    function playSitiNurhaliza() {
+        if (lastPlayedArtist === "siti") return;
+        
+        lastPlayedArtist = "siti";
+        logToTerminal('ai', '[SYSTEM] Mengejar Siti via Spotify DeepLink... 🎶🎤');
+        
+        // DeepLink Spotify buat ngebuka artis Siti Nurhaliza (Nanti lu tinggal cari lagu Bukan Cinta Biasa)
+        // window.location.href = "spotify:artist:77e8G5l1m8YI3L1N3t5F1E";
+        
+        // DeepLink Spotify langsung buka album/track Bukan Cinta Biasa (Coba cari ID lagunya di Spotify)
+        window.location.href = "spotify:track:17dM9R2K8iU2iB7P9p0W2h"; // Ini ID asal, lu harus cari ID aslinya di share->copy link->track:ID
+        
+        setTimeout(() => { lastPlayedArtist = ""; }, commandDelay); 
+    }
+</script>
+
+</body>
+</html>
+
